@@ -1,0 +1,18 @@
+# Track source code and the two files needed to run it.
+*
+!*/
+!*.py
+!/.gitignore
+!/README.md
+!/requirements.txt
+
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.idea/
+.vscode/
+data/
+runs/
+outputs/
+checkpoints/
