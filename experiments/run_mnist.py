@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib
 import math
 import os
 import random
@@ -260,12 +261,10 @@ def sha256_state_dict(state: Dict[str, torch.Tensor]) -> str:
 
 
 def is_free_rider_attack(attack_type: Optional[str]) -> bool:
-    """
-    Whether this attack is better represented by a free-rider client shell.
-    """
+    """Return whether this MNIST free-rider condition is supported."""
     if attack_type is None:
         return False
-    return attack_type.lower() in {"dfr", "sdfr", "afr"}
+    return attack_type.lower() in {"dfr", "sdfr", "afr", "tffr_afr"}
 
 
 def resolve_client_type_for_client(
@@ -277,7 +276,8 @@ def resolve_client_type_for_client(
 
     Rules:
         - benign -> config["client_type"] (usually "standard")
-        - malicious + free-rider attack -> "free_rider"
+        - malicious TFFR-AFR -> train locally and upload an AFR update
+        - malicious DFR/SDFR/AFR -> "free_rider"
         - otherwise -> "standard"
     """
     malicious_ids = set(config.get("malicious_client_ids", []))
@@ -285,6 +285,9 @@ def resolve_client_type_for_client(
 
     if client_id not in malicious_ids:
         return config.get("client_type", "standard")
+
+    if attack_type and attack_type.lower() == "tffr_afr":
+        return "tffr_afr"
 
     if is_free_rider_attack(attack_type):
         return "free_rider"
@@ -333,6 +336,8 @@ def build_mnist_clients(
                 "dataset": "mnist",
                 "client_type": client_type,
                 "attack_params": copy.deepcopy(config.get("attack_params", {})),
+                "attack_enabled": config.get("attack_enabled", False),
+                "attack_start_round": config.get("attack_start_round", 1),
             },
             client_type=client_type,
         )
@@ -1123,6 +1128,12 @@ def run_mnist_experiment(config: Optional[Dict[str, Any]] = None) -> Dict[str, A
 
     validate_config(config)
 
+    # Each experiment starts with a fresh client cache and broadcast history.
+    if config.get("attack_enabled"):
+        attack = config["attack_type"].lower()
+        module = "afr" if attack == "tffr_afr" else attack
+        importlib.import_module(f"attacks.{module}").reset_attackers()
+
     # If class contribution analysis is enabled, we must keep per-round client_results
     if bool(config.get("class_contribution_analysis_enabled", False)):
         config["save_client_results_each_round"] = True
@@ -1862,3 +1873,12 @@ def get_afr_class_contribution_shapley_config(
 ) -> Dict[str, Any]:
     config = get_afr_mnist_config(use_paper_local_steps=use_paper_local_steps)
     return _enable_class_contribution_shapley(config, "mnist_afr_class_contribution_shapley")
+
+
+def get_tffr_afr_class_contribution_shapley_config(
+    use_paper_local_steps: bool = False,
+) -> Dict[str, Any]:
+    config = get_afr_class_contribution_shapley_config(use_paper_local_steps)
+    config["exp_name"] = "mnist_tffr_afr_class_contribution_shapley"
+    config["attack_type"] = "tffr_afr"
+    return config

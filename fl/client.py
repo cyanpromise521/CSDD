@@ -10,6 +10,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
+from attacks import afr
+
 
 class FLClient:
     """
@@ -651,6 +653,42 @@ class FreeRiderClient(FLClient):
         return result
 
 
+class TFFRAFRClient(FLClient):
+    """Run ordinary local training, then submit an AFR update in active rounds."""
+
+    def local_update(
+        self,
+        global_state_dict: Dict[str, torch.Tensor],
+        round_idx: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        enabled = self.metadata.get("attack_enabled", True)
+        if enabled and round_idx is None:
+            raise ValueError("TFFR-AFR requires a round index for the AFR trajectory.")
+
+        result = super().local_update(global_state_dict, round_idx)
+        if not enabled or round_idx < self.metadata.get("attack_start_round", 1):
+            return result
+
+        forged = afr.attack({
+            "round_idx": round_idx,
+            "global_state_dict": result["global_state_dict"],
+            "client_result": result,
+            "attack_params": self.metadata.get("attack_params", {}),
+        })
+        delta = forged["delta_state_dict"]
+        info = forged["attack_info"]
+        result["delta_state_dict"] = delta
+        result["updated_state_dict"] = self.add_model_delta(result["global_state_dict"], delta)
+        result["metrics"]["delta_l2_norm"] = info["after_l2"]
+        result["metrics"]["delta_linf_norm"] = info["after_linf"]
+        result["metadata"]["attack_info"] = {**info, "upload_source": "tffr_afr"}
+
+        # Keep the genuinely trained model on this client. Only its scalar
+        # training diagnostics accompany the substitute update in the result.
+        del result["trained_state_dict"], result["trained_delta_state_dict"]
+        return result
+
+
 # ============================================================
 # Factory
 # ============================================================
@@ -678,6 +716,7 @@ def build_client(
     Supported client_type:
         - "standard"
         - "free_rider"
+        - "tffr_afr"
     """
     client_type = client_type.lower()
 
@@ -700,8 +739,9 @@ def build_client(
             metadata=metadata,
         )
 
-    elif client_type == "free_rider":
-        return FreeRiderClient(
+    elif client_type in {"free_rider", "tffr_afr"}:
+        client_class = TFFRAFRClient if client_type == "tffr_afr" else FreeRiderClient
+        return client_class(
             client_id=client_id,
             model=model,
             train_loader=train_loader,
@@ -715,7 +755,7 @@ def build_client(
             local_steps=local_steps,
             max_grad_norm=max_grad_norm,
             is_malicious=True,
-            attack_name=attack_name if attack_name is not None else "free_rider",
+            attack_name=attack_name if attack_name is not None else client_type,
             metadata=metadata,
         )
 

@@ -37,6 +37,19 @@ python -m experiments.run_csdd --matrix --dry-run
 python -m experiments.run_csdd --matrix
 ```
 
+## TFFR-AFR
+
+In TFFR-AFR, each selected attacker trains on its own MNIST shard with the same local SGD schedule as a benign client. It keeps the trained model locally and uploads an update crafted by the existing AFR implementation from the broadcast model history. FedAvg and the class-wise Shapley estimator both consume the forged update. Ordinary AFR clients skip local optimization. Both conditions use the same AFR warm-up policy.
+
+Run a single condition or all 60 TFFR-AFR conditions with these commands. Each condition uses the training horizon of its matching AFR partition, fraction and seed. The default 180-run paper matrix covers DFR, SDFR and AFR.
+
+```sh
+python -m experiments.run_csdd --attack tffr_afr --partition iid --ratio 0.3 --seed 42
+python -m experiments.run_csdd --matrix --attack tffr_afr
+```
+
+Use the AUC commands below on the resulting batch to measure TFFR-AFR directly. The paper's original heatmap used illustrative TFFR-AFR values.
+
 ## Compute ROC-AUC
 
 Use the printed batch path to summarize one or more runs. To score an individual run, use the subdirectory containing `class_contribution_records.csv`.

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import itertools
 import sys
 import tempfile
@@ -15,7 +14,8 @@ if __package__ in {None, ""}:
 
 
 PARTITIONS = ("iid", "dirichlet_0.1", "dirichlet_0.5", "dirichlet_1.0")
-ATTACKS = ("dfr", "sdfr", "afr")
+PAPER_ATTACKS = ("dfr", "sdfr", "afr")
+ATTACKS = (*PAPER_ATTACKS, "tffr_afr")
 RATIOS = (0.1, 0.3, 0.5)
 SEEDS = (42, 43, 44, 45, 46)
 N_CLIENTS = 20
@@ -67,7 +67,7 @@ def selected(value, choices, matrix):
 def experiment_cases(args: argparse.Namespace) -> list[Case]:
     combinations = itertools.product(
         selected(args.partition, PARTITIONS, args.matrix),
-        selected(args.attack, ATTACKS, args.matrix),
+        selected(args.attack, PAPER_ATTACKS, args.matrix),
         selected(args.ratio, RATIOS, args.matrix),
         selected(args.seed, SEEDS, args.matrix),
     )
@@ -75,7 +75,8 @@ def experiment_cases(args: argparse.Namespace) -> list[Case]:
     for partition, attack, ratio, seed in combinations:
         rounds = 60
         if ratio == 0.5 and partition != "iid":
-            rounds = HALF_RATIO_ROUNDS[partition, attack][SEEDS.index(seed)]
+            horizon_attack = "afr" if attack == "tffr_afr" else attack
+            rounds = HALF_RATIO_ROUNDS[partition, horizon_attack][SEEDS.index(seed)]
         cases.append(Case(partition, attack, ratio, seed, args.rounds or rounds, args.num_mc))
     return cases
 
@@ -85,12 +86,14 @@ def training_config(case: Case, data_dir: Path, batch_dir: Path) -> dict:
         get_afr_class_contribution_shapley_config,
         get_dfr_class_contribution_shapley_config,
         get_sdfr_class_contribution_shapley_config,
+        get_tffr_afr_class_contribution_shapley_config,
     )
 
     builders = {
         "afr": get_afr_class_contribution_shapley_config,
         "dfr": get_dfr_class_contribution_shapley_config,
         "sdfr": get_sdfr_class_contribution_shapley_config,
+        "tffr_afr": get_tffr_afr_class_contribution_shapley_config,
     }
     config = builders[case.attack](use_paper_local_steps=True)
     partition_type, _, alpha = case.partition.partition("_")
@@ -143,7 +146,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matrix", action="store_true", help="Run all combinations matching the filters.")
     parser.add_argument("--partition", choices=PARTITIONS)
-    parser.add_argument("--attack", choices=ATTACKS)
+    parser.add_argument("--attack", choices=ATTACKS, type=lambda name: name.lower().replace("-", "_"),
+                        help="TFFR-AFR uses real local training and AFR uploads. Select it explicitly to run it.")
     parser.add_argument("--ratio", type=float, choices=RATIOS, help="Fraction of the 20 clients that are free riders.")
     parser.add_argument("--seed", type=int, choices=SEEDS)
     parser.add_argument("--rounds", type=positive_int, help="Override the paper's training horizon.")
@@ -168,8 +172,6 @@ def main() -> None:
     print(f"Writing {len(cases)} run(s) to {batch_dir}", flush=True)
     for index, case in enumerate(cases, start=1):
         print(f"[{index}/{len(cases)}] {case.name}", flush=True)
-        # The original simulators keep per-client state between rounds.
-        importlib.import_module(f"attacks.{case.attack}").reset_attackers()
         run_mnist_experiment(training_config(case, args.data_dir.resolve(), batch_dir))
     print(f"Completed {len(cases)} run(s) in {batch_dir}", flush=True)
     print(f'Compute batch ROC-AUC with: python -m analysis.auc matrix "{batch_dir}"')

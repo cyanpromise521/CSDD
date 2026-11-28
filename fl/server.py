@@ -713,33 +713,49 @@ class FLServer:
                 continue
 
             client_id = result["client_id"]
-            before_delta = self._clone_state_dict(result["trained_delta_state_dict"])
-            before_l2 = self._delta_l2_norm(before_delta)
-            before_linf = self._delta_linf_norm(before_delta)
-
-            attacked_delta, attack_info = self._call_attack_module(
-                attack_name=attack_type,
-                client_result=result,
-                all_client_results=attacked_results,
-                malicious_results=malicious_results,
-                global_state_dict=global_state_dict,
-                round_idx=round_idx,
-                attack_params=attack_params,
-            )
-
-            attacked_state = self._recover_state_from_delta(global_state_dict, attacked_delta)
+            if attack_type == "tffr_afr":
+                # This client substitutes its upload before handing it to the server.
+                attack_info = result.get("metadata", {}).get("attack_info", {})
+                if (
+                    result.get("attack_name") != attack_type
+                    or attack_info.get("upload_source") != "tffr_afr"
+                    or attack_info.get("method") != "afr"
+                    or not attack_info.get("attack_applied")
+                    or "trained_state_dict" in result
+                    or "trained_delta_state_dict" in result
+                ):
+                    raise ValueError(f"Missing or invalid TFFR-AFR upload from client {client_id}.")
+                before_l2 = attack_info["before_l2"]
+                before_linf = attack_info["before_linf"]
+                attacked_delta = result["delta_state_dict"]
+            else:
+                before_delta = self._clone_state_dict(result["trained_delta_state_dict"])
+                before_l2 = self._delta_l2_norm(before_delta)
+                before_linf = self._delta_linf_norm(before_delta)
+                attacked_delta, attack_info = self._call_attack_module(
+                    attack_name=attack_type,
+                    client_result=result,
+                    all_client_results=attacked_results,
+                    malicious_results=malicious_results,
+                    global_state_dict=global_state_dict,
+                    round_idx=round_idx,
+                    attack_params=attack_params,
+                )
+                attacked_state = self._recover_state_from_delta(global_state_dict, attacked_delta)
+                result["updated_state_dict"] = self._clone_state_dict(attacked_state)
+                result["delta_state_dict"] = self._clone_state_dict(attacked_delta)
 
             result["attack_name"] = attack_type
-            result["updated_state_dict"] = self._clone_state_dict(attacked_state)
-            result["delta_state_dict"] = self._clone_state_dict(attacked_delta)
 
+            after_l2 = self._delta_l2_norm(attacked_delta)
+            after_linf = self._delta_linf_norm(attacked_delta)
             result.setdefault("metrics", {})
-            result["metrics"]["delta_l2_norm"] = self._delta_l2_norm(attacked_delta)
-            result["metrics"]["delta_linf_norm"] = self._delta_linf_norm(attacked_delta)
+            result["metrics"]["delta_l2_norm"] = after_l2
+            result["metrics"]["delta_linf_norm"] = after_linf
             result["metrics"]["attack_delta_l2_norm_before"] = before_l2
             result["metrics"]["attack_delta_linf_norm_before"] = before_linf
-            result["metrics"]["attack_delta_l2_norm_after"] = self._delta_l2_norm(attacked_delta)
-            result["metrics"]["attack_delta_linf_norm_after"] = self._delta_linf_norm(attacked_delta)
+            result["metrics"]["attack_delta_l2_norm_after"] = after_l2
+            result["metrics"]["attack_delta_linf_norm_after"] = after_linf
 
             result.setdefault("metadata", {})
             result["metadata"]["attack_info"] = copy.deepcopy(attack_info)
@@ -748,9 +764,9 @@ class FLServer:
                 "client_id": client_id,
                 "attack_name": attack_type,
                 "before_l2": before_l2,
-                "after_l2": self._delta_l2_norm(attacked_delta),
+                "after_l2": after_l2,
                 "before_linf": before_linf,
-                "after_linf": self._delta_linf_norm(attacked_delta),
+                "after_linf": after_linf,
                 "attack_info": copy.deepcopy(attack_info),
             })
 
